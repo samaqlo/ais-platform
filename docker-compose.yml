@@ -1,0 +1,96 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:16-alpine
+    container_name: ais-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aisuser
+      POSTGRES_PASSWORD: aispassword
+      POSTGRES_DB: ais_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - ais-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aisuser -d ais_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis for caching and pub/sub
+  redis:
+    image: redis:7-alpine
+    container_name: ais-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - ais-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Next.js Backend
+  backend:
+    build:
+      context: ./ais-backend
+      dockerfile: Dockerfile
+    container_name: ais-backend
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://aisuser:aispassword@postgres:5432/ais_db?schema=public
+      JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key-change-in-production}
+      JWT_EXPIRATION: "86400000"
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      CLUB_EMAIL: ${CLUB_EMAIL}
+      CLUB_EMAIL_PASSWORD: ${CLUB_EMAIL_PASSWORD}
+      CORS_ORIGIN: http://localhost:3000
+      PORT: 3001
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - ais-network
+    command: sh -c "npx prisma migrate deploy && npm start"
+
+  # React Frontend
+  frontend:
+    build:
+      context: ./ais-front
+      dockerfile: Dockerfile.prod
+    container_name: ais-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    environment:
+      REACT_APP_API_URL: http://backend:3001
+      REACT_APP_WS_URL: ws://backend:3001
+    depends_on:
+      - backend
+    networks:
+      - ais-network
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+
+networks:
+  ais-network:
+    driver: bridge
